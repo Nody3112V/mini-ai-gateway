@@ -1,7 +1,9 @@
+import time
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
-from llm_client import generate_answer
-from storage import init_db, estimate_cost_usd, log_request, get_stats
+from llm_client import generate_answer, get_embedding
+from cache import lookup_cache
+from storage import init_db, estimate_cost_usd, log_request, get_stats, save_cache_entry
 
 app = FastAPI(title= "Mini AI Gateway")
 init_db()
@@ -15,6 +17,7 @@ class AskResponse(BaseModel):
     answer: str
     model: str
     cache_hit: bool
+    similarity: float | None = None
     latency_ms: float
     input_tokens: int
     output_tokens: int
@@ -28,24 +31,71 @@ def heath_check():
 
 @app.post("/ask", response_model=AskResponse)
 def ask(request: AskRequest):
+    start_time = time.perf_counter()
+    query_embedding = get_embedding(request.prompt) # chuyển câu hỏi của người dùng thành vector embedding
+
+    cached = lookup_cache(query_embedding) # tìm trong cache xem có câu trả lời nào tương đồng với câu hỏi của người dùng không
+
+    # nếu tìm thấy câu trả lời trong cache, trả về câu trả lời đó mà không gọi API của mô hình LLM
+    if cached is not None:
+        latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
+        log_request(
+            prompt=request.prompt,
+            model=cached["model"],
+            cache_hit=True,
+            latency_ms=latency_ms,
+            input_tokens=0,
+            output_tokens=0,
+            estimated_cost_usd=0.0,
+        )
+        return {
+            "answer": cached["answer"],
+            "model": cached["model"],
+            "cache_hit": True,
+            "similarity": cached["similarity"],
+            "latency_ms": latency_ms,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "estimated_cost_usd": 0.0,
+        }
+
+    # Nếu không tìm thấy câu trả lời trong cache, gọi API của mô hình LLM để tạo câu trả lời mới
     result = generate_answer(request.prompt)
+
+    # Tính chi phí dựa trên số lượng token đầu vào và đầu ra của mô hình
     cost = estimate_cost_usd(
         model=result["model"],
         input_tokens=result["input_tokens"],
         output_tokens=result["output_tokens"],
     )
+
+    # Lưu câu hỏi, embedding, câu trả lời và mô hình vào cache để sử dụng cho các lần truy vấn sau
+    save_cache_entry(
+        prompt=request.prompt,
+        embedding=query_embedding,
+        answer=result["answer"],
+        model=result["model"],
+    )
+
+    # Ghi lại thông tin truy vấn vào bảng request_logs
+    total_latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
     log_request(
         prompt=request.prompt,
         model=result["model"],
         cache_hit=False,
-        latency_ms=result["latency_ms"],
+        latency_ms=total_latency_ms,
         input_tokens=result["input_tokens"],
         output_tokens=result["output_tokens"],
         estimated_cost_usd=cost,
     )
     return {
-        **result,
+        "answer": result["answer"],
+        "model": result["model"],
         "cache_hit": False,
+        "similarity": None,
+        "latency_ms": total_latency_ms,
+        "input_tokens": result["input_tokens"],
+        "output_tokens": result["output_tokens"],
         "estimated_cost_usd": cost,
     }
 

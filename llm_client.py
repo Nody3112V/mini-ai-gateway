@@ -26,3 +26,11 @@ def generate_answer(prompt: str, model: str = "gemini-3.5-flash-lite") -> dict:
         "input_tokens": usage.prompt_token_count if usage else 0,
         "output_tokens": usage.candidates_token_count if usage else 0,
     }
+
+# Hàm gọi API để tạo embedding
+def get_embedding(text: str, model: str = "gemini-embedding-001") -> list[float]:
+    response = client.models.embed_content(
+        model=model,
+        contents=text,
+    )
+    return response.embeddings[0].values

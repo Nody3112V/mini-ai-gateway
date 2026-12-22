@@ -1,4 +1,5 @@
 import sqlite3
+import json
 
 # Bảng tính giá dựa trên số lượng token đầu vào và đầu ra của mô hình USD/mil_tokens
 MODEL_PRICING_PER_1M = {
@@ -16,9 +17,10 @@ def get_connection():
     conn.row_factory = sqlite3.Row
     return conn
 
-# tạo bảng lưu thông tin câu hỏi của người dùng
+# Khởi tạo cơ sở dữ liệu và các bảng cần thiết
 def init_db() -> None:
     with get_connection() as conn:
+        # tạo bảng lưu thông tin câu hỏi của người dùng
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS request_logs (
@@ -34,6 +36,19 @@ def init_db() -> None:
             )
             """
         )
+        # tạo bảng lưu thông tin cache semantic
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS semantic_cache (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                prompt TEXT NOT NULL,
+                embedding_json TEXT NOT NULL,
+                answer TEXT NOT NULL,
+                model TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
 
 
 # tính số tiền dựa trên số lượng token đầu vào và đầu ra của mô hình
@@ -42,7 +57,7 @@ def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> floa
     cost = (input_tokens * pricing["input"] + output_tokens * pricing["output"]) / 1_000_000
     return round(cost, 8)
 
-# thêm dòng dữ liệu vào bảng
+# thêm dòng dữ liệu vào bảng request_logs
 def log_request(
     prompt: str,
     model: str,
@@ -85,3 +100,31 @@ def get_stats() -> dict:
         "avg_latency_ms": round(row["avg_latency_ms"], 2),
         "total_cost_usd": round(row["total_cost_usd"], 8),
     }
+
+# Hàm lưu một mục cache mới vào bảng semantic_cache
+def save_cache_entry(prompt: str, embedding: list[float], answer: str, model: str) -> None:
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO semantic_cache (prompt, embedding_json, answer, model)
+            VALUES (?, ?, ?, ?)
+            """,
+            (prompt, json.dumps(embedding), answer, model),
+        )
+
+# Hàm lấy tất cả các mục cache từ bảng semantic_cache
+def get_all_cache_entries() -> list[dict]:
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT prompt, embedding_json, answer, model FROM semantic_cache"
+        ).fetchall()
+
+    return [
+        {
+            "prompt": row["prompt"],
+            "embedding": json.loads(row["embedding_json"]),
+            "answer": row["answer"],
+            "model": row["model"],
+        }
+        for row in rows
+    ]
