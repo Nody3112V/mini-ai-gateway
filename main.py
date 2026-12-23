@@ -1,9 +1,13 @@
 import time
+from urllib import request
 from fastapi import FastAPI
+from httpx2 import request
 from pydantic import BaseModel, Field
-from llm_client import generate_answer, get_embedding
+from websockets import route
+from llm_client import generate_with_fallback, get_embedding
 from cache import lookup_cache
 from storage import init_db, estimate_cost_usd, log_request, get_stats, save_cache_entry
+from router import route_prompt
 
 app = FastAPI(title= "Mini AI Gateway")
 init_db()
@@ -22,6 +26,8 @@ class AskResponse(BaseModel):
     input_tokens: int
     output_tokens: int
     estimated_cost_usd: float
+    routing_reason: str
+    fallback_used: bool
 
 # Kiểm tra trạng thái của app
 @app.get("/health")
@@ -57,10 +63,13 @@ def ask(request: AskRequest):
             "input_tokens": 0,
             "output_tokens": 0,
             "estimated_cost_usd": 0.0,
+            "routing_reason": "cache_hit",
+            "fallback_used": False,
         }
 
-    # Nếu không tìm thấy câu trả lời trong cache, gọi API của mô hình LLM để tạo câu trả lời mới
-    result = generate_answer(request.prompt)
+    # Nếu không tìm thấy trong cache, phân loại độ khó của prompt và chọn mô hình phù hợp để gọi API
+    route = route_prompt(request.prompt)
+    result = generate_with_fallback(request.prompt, primary_model=route["model"])
 
     # Tính chi phí dựa trên số lượng token đầu vào và đầu ra của mô hình
     cost = estimate_cost_usd(
@@ -97,6 +106,8 @@ def ask(request: AskRequest):
         "input_tokens": result["input_tokens"],
         "output_tokens": result["output_tokens"],
         "estimated_cost_usd": cost,
+        "routing_reason": route["reason"],
+        "fallback_used": result["fallback_used"],
     }
 
 

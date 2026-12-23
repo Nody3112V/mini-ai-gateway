@@ -34,3 +34,20 @@ def get_embedding(text: str, model: str = "gemini-embedding-001") -> list[float]
         contents=text,
     )
     return response.embeddings[0].values
+
+# Chuyển sang model dự phòng nếu mô hình chính gặp lỗi
+def generate_with_fallback(
+    prompt: str,
+    primary_model: str,
+    fallback_model: str = "gemini-3.5-flash-lite",
+) -> dict:
+    try:
+        result = generate_answer(prompt, model=primary_model)
+        result["fallback_used"] = False
+        return result
+    except Exception:
+        if primary_model == fallback_model:
+            raise
+        result = generate_answer(prompt, model=fallback_model)
+        result["fallback_used"] = True
+        return result
